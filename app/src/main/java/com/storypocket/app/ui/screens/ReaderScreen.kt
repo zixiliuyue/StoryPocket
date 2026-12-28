@@ -54,6 +54,7 @@ import com.storypocket.app.data.ReadLanguage
 import com.storypocket.app.data.VoicePreset
 import com.storypocket.app.data.hotspotsFor
 import com.storypocket.app.tts.StoryTts
+import com.storypocket.app.tts.TtsError
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -102,6 +103,8 @@ fun ReaderScreen(
     val isEnglish = languageCode == ReadLanguage.ENGLISH.code
     val voice = VoicePreset.fromId(voiceId)
     var isSpeaking by remember { mutableStateOf(false) }
+    /** 朗读失败的原因：有值时在朗读按钮下方给家长明确提示，不静默无声。 */
+    var ttsError by remember { mutableStateOf<TtsError?>(null) }
     var autoTurn by remember { mutableStateOf(false) }
     var bookmarkMsg by remember { mutableStateOf<String?>(null) }
     var tappedHotspot by remember { mutableStateOf<String?>(null) }
@@ -116,6 +119,7 @@ fun ReaderScreen(
     LaunchedEffect(pagerState.currentPage) {
         tts.stop()
         isSpeaking = false
+        ttsError = null
         store.saveProgress(bookId, pagerState.currentPage)
         if (pagerState.currentPage == book.pages.size - 1) {
             if (store.awardStar(bookId)) justEarnedStar = true
@@ -129,6 +133,11 @@ fun ReaderScreen(
         }
     }
     tts.setOnDoneListener { isSpeaking = false }
+    // 朗读失败（语言数据缺失 / 引擎出错）时收到原因，停掉“正在朗读”状态并显示提示。
+    tts.setOnErrorListener { error ->
+        isSpeaking = false
+        ttsError = error
+    }
 
     // 每日限时：每秒计时，每满 1 分钟记进今日时长；到上限就温柔提醒并停掉朗读。
     LaunchedEffect(Unit) {
@@ -312,6 +321,7 @@ fun ReaderScreen(
                                     "${hotspot.labelZh}, ${hotspot.labelEn}"
                                 }
                                 val lang = if (isEnglish) ReadLanguage.ENGLISH else ReadLanguage.CHINESE
+                                ttsError = null
                                 tts.speak(text, lang, voice)
                             },
                             modifier = Modifier.scale(scale)
@@ -344,8 +354,10 @@ fun ReaderScreen(
                         val page = book.pages[currentPage]
                         val lang = if (isEnglish) ReadLanguage.ENGLISH else ReadLanguage.CHINESE
                         val text = if (isEnglish) page.textEn else page.textZh
-                        tts.speak(text, lang, voice)
-                        isSpeaking = true
+                        ttsError = null
+                        // speak() 返回 false 说明朗读没播出来（原因已由
+                        // onError 回调写进 ttsError 并显示），不要假装正在朗读。
+                        isSpeaking = tts.speak(text, lang, voice)
                     }
                 },
                 modifier = Modifier.weight(1f)
@@ -359,6 +371,7 @@ fun ReaderScreen(
                     )
                     tts.stop()
                     isSpeaking = false
+                    ttsError = null
                 }
             }) {
                 Text(if (isEnglish) "中文" else "English")
@@ -370,6 +383,27 @@ fun ReaderScreen(
             )
         }
         Spacer(Modifier.height(8.dp))
+
+        // 朗读失败提示（语言数据缺失 / 引擎出错）：告诉家长去哪里装语音，
+        // 而不是按钮显示“停一停”却一点声音没有。
+        if (ttsError != null) {
+            Text(
+                text = when (ttsError) {
+                    TtsError.CHINESE_DATA_MISSING ->
+                        "⚠️ 这台设备没有中文语音数据，读不了中文。请在系统设置里搜索“文字转语音”，安装中文语音后再试。"
+                    TtsError.ENGLISH_DATA_MISSING ->
+                        "⚠️ 这台设备没有英文语音数据，读不了英文。请在系统设置里搜索“文字转语音”，安装英文语音后再试。"
+                    TtsError.ENGINE_INIT_FAILED ->
+                        "⚠️ 系统朗读服务启动失败，请检查系统语音设置后，重新打开这本书再试。"
+                    TtsError.SPEAK_FAILED ->
+                        "⚠️ 朗读失败了，换一页再试试；如果一直不行，请检查系统语音设置。"
+                },
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
+            Spacer(Modifier.height(8.dp))
+        }
 
         // 字号 / 夜间 / 翻页
         Row(
