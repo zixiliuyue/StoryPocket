@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- 家长录音和本地导入绘本仅存手机私有目录，禁止随系统云备份上传 -->
+        <exclude domain="file" path="recordings" />
+        <exclude domain="file" path="my_books" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="recordings" />
+        <exclude domain="file" path="my_books" />
+    </device-transfer>
+</data-extraction-rules>

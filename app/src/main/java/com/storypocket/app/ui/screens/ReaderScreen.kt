@@ -1,8 +1,8 @@
 package com.storypocket.app.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -10,20 +10,25 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,36 +40,48 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.storypocket.app.data.AppStore
+import com.storypocket.app.data.Book
 import com.storypocket.app.data.Books
+import com.storypocket.app.data.ImageUtils
 import com.storypocket.app.data.ReadLanguage
+import com.storypocket.app.data.StoreSnapshot
 import com.storypocket.app.data.VoicePreset
 import com.storypocket.app.data.hotspotsFor
 import com.storypocket.app.tts.StoryTts
 import com.storypocket.app.tts.TtsError
-import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 阅读器：大图 + 大字、滑动 / 按钮翻页、字号、夜间模式、
- * 中文 / English 双语切换、朗读、自动翻页、长按书签、点读热点、
- * 每日限时提醒、读完奖励一颗星。翻页或退出时自动停止朗读。
+ * 阅读器入口：先等待 DataStore 首帧快照就绪后再进入正文渲染，
+ * 彻底避免首帧空进度把“接着读”重置回第 1 页或导入书闪现“找不到这本书”。
  */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderScreen(
     bookId: String,
@@ -75,33 +92,74 @@ fun ReaderScreen(
     /** >=0 时直接打开指定页（书签跳转用）；-1 时按保存的进度打开。 */
     startPage: Int = -1
 ) {
-    val importedJson by store.importedJson.collectAsState(initial = "[]")
-    val importedBooks = remember(importedJson) { Books.parseImported(importedJson) }
-    val book = Books.byId(bookId, importedBooks) ?: run {
-        Column(modifier.fillMaxSize().padding(16.dp)) {
-            Text("找不到这本书")
+    val snapshot by store.snapshot.collectAsState(initial = null)
+    val state = snapshot
+    if (state == null) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+
+    val importedBooks = remember(state.importedJson) { Books.parseImported(state.importedJson) }
+    val book = Books.byId(bookId, importedBooks)
+    if (book == null || book.pages.isEmpty()) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("找不到这本书", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
             Button(onClick = onBack) { Text("返回书架") }
         }
         return
     }
-    val scope = rememberCoroutineScope()
-    val progress by store.progress.collectAsState(initial = emptyMap())
-    val savedPage = (progress[bookId] ?: 0).coerceIn(0, book.pages.size - 1)
+
+    val savedPage = (state.progress[bookId] ?: 0).coerceIn(0, book.pages.size - 1)
     val initialPage = if (startPage >= 0) startPage.coerceIn(0, book.pages.size - 1) else savedPage
+
+    ReaderContent(
+        book = book,
+        initialPage = initialPage,
+        state = state,
+        store = store,
+        tts = tts,
+        onBack = onBack,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun ReaderContent(
+    book: Book,
+    initialPage: Int,
+    state: StoreSnapshot,
+    store: AppStore,
+    tts: StoryTts,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(
         initialPage = initialPage,
         pageCount = { book.pages.size }
     )
-    val fontScale by store.fontScale.collectAsState(initial = 1.0f)
-    val nightMode by store.nightMode.collectAsState(initial = false)
-    val bedtimeMode by store.bedtimeMode.collectAsState(initial = false)
-    val languageCode by store.readLanguage.collectAsState(initial = ReadLanguage.CHINESE.code)
-    val voiceId by store.voiceId.collectAsState(initial = VoicePreset.DEFAULT.id)
-    val dailyLimit by store.dailyLimitMin.collectAsState(initial = 0)
-    val todayMinutes by store.todayMinutes.collectAsState(initial = 0)
-    val bookmarkSet by store.bookmarks.collectAsState(initial = emptySet())
-    val isEnglish = languageCode == ReadLanguage.ENGLISH.code
-    val voice = VoicePreset.fromId(voiceId)
+    val isEnglish = state.readLanguage == ReadLanguage.ENGLISH.code
+    // 睡前模式下自动使用“睡前轻声”，兑现家长中心“声音变轻变慢”的说明
+    val voice = if (state.bedtimeMode) VoicePreset.BEDTIME else VoicePreset.fromId(state.voiceId)
+    val dark = state.nightMode || state.bedtimeMode
+    val isFavorite = book.id in state.favorites
+
     var isSpeaking by remember { mutableStateOf(false) }
     /** 朗读失败的原因：有值时在朗读按钮下方给家长明确提示，不静默无声。 */
     var ttsError by remember { mutableStateOf<TtsError?>(null) }
@@ -110,49 +168,71 @@ fun ReaderScreen(
     var tappedHotspot by remember { mutableStateOf<String?>(null) }
     var justEarnedStar by remember { mutableStateOf(false) }
     var limitReached by remember { mutableStateOf(false) }
-    var extraMinutes by remember { mutableStateOf(0) }
-    val dark = nightMode || bedtimeMode
-    val today = LocalDate.now().toString()
-    val yesterday = LocalDate.now().minusDays(1).toString()
+    var extraMinutes by remember { mutableIntStateOf(0) }
 
-    // 翻页：停掉朗读、保存进度；读到最后一页奖励一颗星。
-    LaunchedEffect(pagerState.currentPage) {
-        tts.stop()
-        isSpeaking = false
-        ttsError = null
-        store.saveProgress(bookId, pagerState.currentPage)
-        if (pagerState.currentPage == book.pages.size - 1) {
-            if (store.awardStar(bookId)) justEarnedStar = true
-        }
+    // 只在 settledPage 真正变化后保存进度与奖励星星，避免拖动中途写入无效中间页
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                tts.stop()
+                isSpeaking = false
+                ttsError = null
+                store.saveProgress(book.id, settled)
+                if (settled == book.pages.size - 1) {
+                    if (store.awardStar(book.id)) justEarnedStar = true
+                }
+            }
     }
-    // 退出阅读器：停掉朗读。
-    DisposableEffect(Unit) {
+
+    // 在 DisposableEffect 中统一注册并清理单例 StoryTts 的回调，避免内存泄露或重覆注册
+    DisposableEffect(tts) {
+        tts.setOnDoneListener { utteranceId ->
+            if (utteranceId == StoryTts.UTTERANCE_PAGE) {
+                isSpeaking = false
+            }
+        }
+        tts.setOnErrorListener { error ->
+            isSpeaking = false
+            ttsError = error
+        }
         onDispose {
+            tts.setOnDoneListener(null)
+            tts.setOnErrorListener(null)
             tts.stop()
             isSpeaking = false
         }
     }
-    tts.setOnDoneListener { isSpeaking = false }
-    // 朗读失败（语言数据缺失 / 引擎出错）时收到原因，停掉“正在朗读”状态并显示提示。
-    tts.setOnErrorListener { error ->
-        isSpeaking = false
-        ttsError = error
-    }
 
-    // 每日限时：每秒计时，每满 1 分钟记进今日时长；到上限就温柔提醒并停掉朗读。
-    LaunchedEffect(Unit) {
-        var seconds = 0
-        while (true) {
-            delay(1000)
-            seconds++
-            if (seconds % 60 == 0) {
-                store.addTodayMinutes(1, today)
-                store.recordReadingDay(today, yesterday)
+    // 每日限时：绑定 RESUMED 生命周期，切后台自动暂停；每 5 秒落盘并在退出时冲刷尾数
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        var bufferedSeconds = 0
+        try {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    delay(1000)
+                    bufferedSeconds++
+                    if (bufferedSeconds >= 5) {
+                        store.addTodaySeconds(bufferedSeconds)
+                        bufferedSeconds = 0
+                    }
+                }
+            }
+        } finally {
+            if (bufferedSeconds > 0) {
+                withContext(NonCancellable) {
+                    store.addTodaySeconds(bufferedSeconds)
+                }
             }
         }
     }
-    LaunchedEffect(todayMinutes, dailyLimit, extraMinutes) {
-        if (dailyLimit > 0 && todayMinutes >= dailyLimit + extraMinutes && !limitReached) {
+
+    LaunchedEffect(state.todayMinutes, state.dailyLimitMin, extraMinutes) {
+        if (state.dailyLimitMin > 0 &&
+            state.todayMinutes >= state.dailyLimitMin + extraMinutes &&
+            !limitReached
+        ) {
             tts.stop()
             isSpeaking = false
             autoTurn = false
@@ -169,7 +249,7 @@ fun ReaderScreen(
             }
         }
     }
-    // 点读热点弹一下后恢复原样。
+
     LaunchedEffect(tappedHotspot) {
         if (tappedHotspot != null) {
             delay(500)
@@ -177,53 +257,92 @@ fun ReaderScreen(
         }
     }
 
+    // 书签反馈提示 2 秒后自动收起，避免长期占住顶部版面
+    LaunchedEffect(bookmarkMsg) {
+        if (bookmarkMsg != null) {
+            delay(2000)
+            bookmarkMsg = null
+        }
+    }
+
     if (limitReached) {
         AlertDialog(
             onDismissRequest = { limitReached = false; extraMinutes += 5 },
-            title = { Text("休息一下眼睛吧 👀") },
+            title = {
+                Text(if (isEnglish) "Time for an Eye Break 👀" else "休息一下眼睛吧 👀")
+            },
             text = {
-                Text("今天已经读了 $todayMinutes 分钟，达到家长设定的 $dailyLimit 分钟啦。去看看远处、喝口水，眼睛休息好了再回来读哦。")
+                Text(
+                    if (isEnglish) {
+                        "You've read ${state.todayMinutes} min today (daily goal: ${state.dailyLimitMin} min). Look far away and have some water!"
+                    } else {
+                        "今天已经读了 ${state.todayMinutes} 分钟，达到家长设定的 ${state.dailyLimitMin} 分钟啦。去看看远处、喝口水，眼睛休息好了再回来读哦。"
+                    }
+                )
             },
             confirmButton = {
                 TextButton(onClick = { limitReached = false; extraMinutes += 5 }) {
-                    Text("再读一会儿")
+                    Text(if (isEnglish) "5 More Min" else "再读一会儿")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { tts.stop(); onBack() }) { Text("休息一下") }
+                TextButton(onClick = { tts.stop(); onBack() }) {
+                    Text(if (isEnglish) "Take a Break" else "休息一下")
+                }
             }
         )
     }
 
     val currentPage = pagerState.currentPage
-    val isBookmarked = "$bookId:$currentPage" in bookmarkSet
-    val hotspots = hotspotsFor(book.pages[currentPage], book)
+    val isBookmarked = "${book.id}:$currentPage" in state.bookmarks
+    val hotspots = remember(book.id, currentPage) {
+        hotspotsFor(book.pages[currentPage], book)
+    }
+    val primaryTextColor = if (dark) Color(0xFFF5EFE6) else Color(0xFF3A2E2E)
+    val secondaryTextColor = if (dark) Color(0xFFCBBFD1) else Color(0xFF7A6356)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(if (dark) Color(0xFF2B2530) else Color(0xFFFFF9F0))
-            .padding(16.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
+        // ---- 顶部导航栏：书名限制单行并允许自适应宽度，避免挤压按钮 ----
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(onClick = { tts.stop(); onBack() }) { Text("‹ 返回") }
+            OutlinedButton(
+                onClick = { tts.stop(); onBack() },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(if (isEnglish) "‹ Back" else "‹ 返回")
+            }
             Text(
-                book.title(isEnglish),
+                text = book.title(isEnglish),
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp,
-                color = if (dark) Color.White else Color.Black
+                color = primaryTextColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 10.dp)
             )
-            IconButton(onClick = {
-                scope.launch { store.toggleFavorite(bookId) }
-            }) { Text("⭐") }
+            IconButton(
+                onClick = { scope.launch { store.toggleFavorite(book.id) } }
+            ) {
+                Text(
+                    text = if (isFavorite) "⭐" else "☆",
+                    fontSize = 22.sp,
+                    color = if (isFavorite) MaterialTheme.colorScheme.primary else secondaryTextColor
+                )
+            }
         }
+
         if (justEarnedStar) {
             Text(
-                "🎉 读完啦！奖励一颗星星 ⭐",
+                text = if (isEnglish) "🎉 Finished! +1 Star ⭐" else "🎉 读完啦！奖励一颗星星 ⭐",
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -231,50 +350,59 @@ fun ReaderScreen(
         }
         if (bookmarkMsg != null) {
             Text(
-                bookmarkMsg ?: "",
+                text = bookmarkMsg.orEmpty(),
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
+        // ---- 阅读翻页区：支持内部纵向滚动，防止大字号时截断 ----
         HorizontalPager(
             state = pagerState,
-            modifier = Modifier.weight(1f).fillMaxWidth()
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
         ) { pageIndex ->
             val page = book.pages[pageIndex]
+            val bitmap by produceState<Bitmap?>(initialValue = null, page.imageUri) {
+                value = page.imageUri?.let { path ->
+                    withContext(Dispatchers.IO) { ImageUtils.decodeSampledBitmap(path) }
+                }
+            }
+
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(240.dp)
+                        .height(220.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .background(Color(book.color))
                         .combinedClickable(
                             onClick = {},
                             onLongClick = {
                                 scope.launch {
-                                    store.toggleBookmark(bookId, pageIndex)
-                                    bookmarkMsg =
-                                        if ("$bookId:$pageIndex" in bookmarkSet) "🔖 已取消这一页的书签"
-                                        else "🔖 已把这一页加进书签"
+                                    val added = store.toggleBookmark(book.id, pageIndex)
+                                    bookmarkMsg = when {
+                                        isEnglish && added -> "🔖 Bookmarked this page"
+                                        isEnglish && !added -> "🔖 Removed bookmark"
+                                        added -> "🔖 已把这一页加进书签"
+                                        else -> "🔖 已取消这一页的书签"
+                                    }
                                 }
                             }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    // 家长导入的绘本：显示本页照片；内置书显示 emoji 插画。
-                    val bitmap = remember(page.imageUri) {
-                        page.imageUri?.let { path ->
-                            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
-                        }
-                    }
                     if (bitmap != null) {
                         Image(
-                            bitmap = bitmap.asImageBitmap(),
+                            bitmap = bitmap!!.asImageBitmap(),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -283,46 +411,60 @@ fun ReaderScreen(
                         Text(page.emoji, fontSize = 96.sp)
                     }
                 }
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "长按图片可以加书签",
+                    text = if (isEnglish) "Long-press picture to bookmark" else "长按图片可以加书签",
                     fontSize = 12.sp,
-                    color = Color.Gray
+                    color = secondaryTextColor
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = if (isEnglish) page.textEn else page.textZh,
-                    fontSize = (22 * fontScale).sp,
-                    lineHeight = (32 * fontScale).sp,
-                    color = if (dark) Color.White else Color(0xFF3A2E2E)
+                    fontSize = (22 * state.fontScale).sp,
+                    lineHeight = (32 * state.fontScale).sp,
+                    color = primaryTextColor,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = if (isEnglish) page.textZh else page.textEn,
-                    fontSize = (15 * fontScale).sp,
-                    color = Color.Gray
+                    fontSize = (15 * state.fontScale).sp,
+                    lineHeight = (22 * state.fontScale).sp,
+                    color = secondaryTextColor,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(12.dp))
-                // 点读热点：点一下读出中英文名字，还会弹一下。
-                Text("👆 点一点，听听它叫什么", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                // 点读热点：先读主语言再用第二语种引擎接续播报，避免单语种引擎混读乱音
+                Text(
+                    text = if (isEnglish) "👆 Tap to hear the word" else "👆 点一点，听听它叫什么",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryTextColor
+                )
                 Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(hotspots) { hotspot ->
+                    items(hotspots, key = { it.emoji }) { hotspot ->
                         val scale by animateFloatAsState(
-                            targetValue = if (tappedHotspot == hotspot.emoji) 1.3f else 1f,
+                            targetValue = if (tappedHotspot == hotspot.emoji) 1.25f else 1f,
                             animationSpec = spring(),
                             label = "hotspot"
                         )
                         OutlinedButton(
                             onClick = {
                                 tappedHotspot = hotspot.emoji
-                                val text = if (isEnglish) {
-                                    "${hotspot.labelEn}, ${hotspot.labelZh}"
-                                } else {
-                                    "${hotspot.labelZh}, ${hotspot.labelEn}"
-                                }
-                                val lang = if (isEnglish) ReadLanguage.ENGLISH else ReadLanguage.CHINESE
+                                isSpeaking = false
                                 ttsError = null
-                                tts.speak(text, lang, voice)
+                                val primaryText = if (isEnglish) hotspot.labelEn else hotspot.labelZh
+                                val secondaryText = if (isEnglish) hotspot.labelZh else hotspot.labelEn
+                                val primaryLang = if (isEnglish) ReadLanguage.ENGLISH else ReadLanguage.CHINESE
+                                val secondaryLang = if (isEnglish) ReadLanguage.CHINESE else ReadLanguage.ENGLISH
+                                tts.speakBilingual(
+                                    primaryText = primaryText,
+                                    primaryLanguage = primaryLang,
+                                    secondaryText = secondaryText,
+                                    secondaryLanguage = secondaryLang,
+                                    voice = voice
+                                )
                             },
                             modifier = Modifier.scale(scale)
                         ) {
@@ -330,20 +472,29 @@ fun ReaderScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
             }
         }
 
+        // ---- 页码状态 ----
         Text(
-            "第 ${currentPage + 1} / ${book.pages.size} 页" +
-                if (isBookmarked) " · 🔖 已加书签" else "",
+            text = if (isEnglish) {
+                "Page ${currentPage + 1} / ${book.pages.size}" +
+                    if (isBookmarked) " · 🔖 Bookmarked" else ""
+            } else {
+                "第 ${currentPage + 1} / ${book.pages.size} 页" +
+                    if (isBookmarked) " · 🔖 已加书签" else ""
+            },
+            color = primaryTextColor,
             modifier = Modifier.align(Alignment.CenterHorizontally)
         )
         Spacer(Modifier.height(8.dp))
 
-        // 朗读 + 语言切换 + 自动翻页
-        Row(
+        // ---- 朗读 + 语言切换 + 自动翻页（使用 FlowRow 避免窄屏折字挤压） ----
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Button(
                 onClick = {
@@ -355,93 +506,124 @@ fun ReaderScreen(
                         val lang = if (isEnglish) ReadLanguage.ENGLISH else ReadLanguage.CHINESE
                         val text = if (isEnglish) page.textEn else page.textZh
                         ttsError = null
-                        // speak() 返回 false 说明朗读没播出来（原因已由
-                        // onError 回调写进 ttsError 并显示），不要假装正在朗读。
                         isSpeaking = tts.speak(text, lang, voice)
                     }
                 },
-                modifier = Modifier.weight(1f)
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                Text(if (isSpeaking) "⏸ 停一停" else "▶ 听故事 · ${voice.labelZh}")
+                val voiceLabel = if (isEnglish) voice.labelEn else voice.labelZh
+                Text(
+                    if (isSpeaking) {
+                        if (isEnglish) "⏸ Pause" else "⏸ 停一停"
+                    } else {
+                        if (isEnglish) "▶ Listen · $voiceLabel" else "▶ 听故事 · $voiceLabel"
+                    }
+                )
             }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    store.setReadLanguage(
-                        if (isEnglish) ReadLanguage.CHINESE.code else ReadLanguage.ENGLISH.code
-                    )
-                    tts.stop()
-                    isSpeaking = false
-                    ttsError = null
-                }
-            }) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        store.setReadLanguage(
+                            if (isEnglish) ReadLanguage.CHINESE.code else ReadLanguage.ENGLISH.code
+                        )
+                        tts.stop()
+                        isSpeaking = false
+                        ttsError = null
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
                 Text(if (isEnglish) "中文" else "English")
             }
             FilterChip(
                 selected = autoTurn,
                 onClick = { autoTurn = !autoTurn },
-                label = { Text(if (autoTurn) "⏯ 自动翻页开" else "⏯ 自动翻页") }
+                label = {
+                    Text(
+                        if (isEnglish) {
+                            if (autoTurn) "⏯ Auto On" else "⏯ Auto"
+                        } else {
+                            if (autoTurn) "⏯ 自动翻页开" else "⏯ 自动翻页"
+                        }
+                    )
+                }
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
-        // 朗读失败提示（语言数据缺失 / 引擎出错）：告诉家长去哪里装语音，
-        // 而不是按钮显示“停一停”却一点声音没有。
         if (ttsError != null) {
             Text(
                 text = when (ttsError) {
                     TtsError.CHINESE_DATA_MISSING ->
-                        "⚠️ 这台设备没有中文语音数据，读不了中文。请在系统设置里搜索“文字转语音”，安装中文语音后再试。"
+                        if (isEnglish) "⚠️ Chinese TTS voice data is missing on this device."
+                        else "⚠️ 这台设备没有中文语音数据，读不了中文。请在系统设置里搜索“文字转语音”，安装中文语音后再试。"
                     TtsError.ENGLISH_DATA_MISSING ->
-                        "⚠️ 这台设备没有英文语音数据，读不了英文。请在系统设置里搜索“文字转语音”，安装英文语音后再试。"
+                        if (isEnglish) "⚠️ English TTS voice data is missing on this device. Install it in system TTS settings."
+                        else "⚠️ 这台设备没有英文语音数据，读不了英文。请在系统设置里搜索“文字转语音”，安装英文语音后再试。"
                     TtsError.ENGINE_INIT_FAILED ->
-                        "⚠️ 系统朗读服务启动失败，请检查系统语音设置后，重新打开这本书再试。"
+                        if (isEnglish) "⚠️ Text-to-speech service failed to start."
+                        else "⚠️ 系统朗读服务启动失败，请检查系统语音设置后，重新打开这本书再试。"
                     TtsError.SPEAK_FAILED ->
-                        "⚠️ 朗读失败了，换一页再试试；如果一直不行，请检查系统语音设置。"
+                        if (isEnglish) "⚠️ Speech failed. Please try another page or check TTS settings."
+                        else "⚠️ 朗读失败了，换一页再试试；如果一直不行，请检查系统语音设置。"
                     null -> ""
                 },
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
         }
 
-        // 字号 / 夜间 / 翻页
+        // ---- 字号 / 夜间 / 翻页（紧凑间距防止窄屏按键换行） ----
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(onClick = { scope.launch { store.setFontScale(fontScale - 0.1f) } }) {
-                Text("A-")
-            }
-            OutlinedButton(onClick = { scope.launch { store.setFontScale(fontScale + 0.1f) } }) {
-                Text("A+")
-            }
-            OutlinedButton(onClick = {
-                scope.launch { store.setNightMode(!nightMode) }
-            }) {
-                Text(if (dark) "☀ 白天" else "🌙 夜间")
+            OutlinedButton(
+                onClick = { scope.launch { store.setFontScale(state.fontScale - 0.1f) } },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) { Text("A-") }
+            OutlinedButton(
+                onClick = { scope.launch { store.setFontScale(state.fontScale + 0.1f) } },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) { Text("A+") }
+            OutlinedButton(
+                onClick = { scope.launch { store.setNightMode(!state.nightMode) } },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    if (isEnglish) {
+                        if (dark) "☀ Day" else "🌙 Night"
+                    } else {
+                        if (dark) "☀ 白天" else "🌙 夜间"
+                    }
+                )
             }
             Spacer(Modifier.weight(1f))
             OutlinedButton(
                 enabled = currentPage > 0,
-                onClick = {
-                    scope.launch { pagerState.animateScrollToPage(currentPage - 1) }
-                }
-            ) { Text("‹ 上一页") }
+                onClick = { scope.launch { pagerState.animateScrollToPage(currentPage - 1) } },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) { Text(if (isEnglish) "‹ Prev" else "‹ 上一页") }
             OutlinedButton(
                 enabled = currentPage < book.pages.size - 1,
-                onClick = {
-                    scope.launch { pagerState.animateScrollToPage(currentPage + 1) }
-                }
-            ) { Text("下一页 ›") }
+                onClick = { scope.launch { pagerState.animateScrollToPage(currentPage + 1) } },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) { Text(if (isEnglish) "Next ›" else "下一页 ›") }
         }
+        Spacer(Modifier.height(4.dp))
         Text(
-            "提示：左右滑动也可以翻页 · 今日已读 $todayMinutes 分钟" +
-                if (dailyLimit > 0) "（上限 $dailyLimit 分钟）" else "",
+            text = if (isEnglish) {
+                "Swipe left or right to turn pages · Today: ${state.todayMinutes} min" +
+                    if (state.dailyLimitMin > 0) " (limit ${state.dailyLimitMin} min)" else ""
+            } else {
+                "提示：左右滑动也可以翻页 · 今日已读 ${state.todayMinutes} 分钟" +
+                    if (state.dailyLimitMin > 0) "（上限 ${state.dailyLimitMin} 分钟）" else ""
+            },
             fontSize = 12.sp,
-            color = Color.Gray,
+            color = secondaryTextColor,
             modifier = Modifier.align(Alignment.CenterHorizontally)
         )
     }

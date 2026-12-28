@@ -1,7 +1,7 @@
 package com.storypocket.app.data
 
 /**
- * 内置绘本库（12 本，全部离线）。
+ * 内置绘本库（42 本，共 370 页，全部离线）。
  *
  * 加新书：只需在这里的 ALL_BOOKS 里追加一个 Book(...)，每页同时写中文和英文，
  * 书架、搜索、阅读器、朗读都会自动跟上，无需改其他代码。
@@ -14,7 +14,7 @@ object Books {
             titleZh = "小兔子找月亮",
             titleEn = "Little Rabbit Finds the Moon",
             ageGroup = AgeGroup.AGE_0_3,
-            theme = Theme.BEDTIME,
+            themes = setOf(Theme.BEDTIME, Theme.ANIMAL),
             emoji = "🐰",
             color = 0xFFFFE3EC,
             pages = listOf(
@@ -33,7 +33,7 @@ object Books {
             titleZh = "森林消防小熊",
             titleEn = "Forest Firefighter Bear",
             ageGroup = AgeGroup.AGE_4_6,
-            theme = Theme.COURAGE,
+            themes = setOf(Theme.COURAGE, Theme.ANIMAL),
             emoji = "🐻",
             color = 0xFFFFE8D6,
             pages = listOf(
@@ -53,7 +53,7 @@ object Books {
             titleZh = "企鹅快递特工",
             titleEn = "Penguin Courier",
             ageGroup = AgeGroup.AGE_4_6,
-            theme = Theme.FRIENDSHIP,
+            themes = setOf(Theme.FRIENDSHIP, Theme.ANIMAL),
             emoji = "🐧",
             color = 0xFFDFF3FF,
             pages = listOf(
@@ -73,7 +73,7 @@ object Books {
             titleZh = "小白帮小猫找家",
             titleEn = "Xiaobai Helps the Kitten Home",
             ageGroup = AgeGroup.AGE_4_6,
-            theme = Theme.FRIENDSHIP,
+            themes = setOf(Theme.FRIENDSHIP, Theme.ANIMAL),
             emoji = "🐱",
             color = 0xFFFFF3D6,
             pages = listOf(
@@ -93,7 +93,7 @@ object Books {
             titleZh = "小狐狸的红雨伞",
             titleEn = "Little Fox's Red Umbrella",
             ageGroup = AgeGroup.AGE_4_6,
-            theme = Theme.FRIENDSHIP,
+            themes = setOf(Theme.FRIENDSHIP, Theme.ANIMAL),
             emoji = "🦊",
             color = 0xFFFFDCDC,
             pages = listOf(
@@ -113,7 +113,7 @@ object Books {
             titleZh = "不怕黑的小猫头鹰",
             titleEn = "The Little Owl Who Isn't Afraid of the Dark",
             ageGroup = AgeGroup.AGE_0_3,
-            theme = Theme.COURAGE,
+            themes = setOf(Theme.COURAGE, Theme.ANIMAL),
             emoji = "🦉",
             color = 0xFFE4E0FF,
             pages = listOf(
@@ -152,7 +152,7 @@ object Books {
             titleZh = "章鱼音乐会",
             titleEn = "Octopus Concert",
             ageGroup = AgeGroup.AGE_6_9,
-            theme = Theme.EXPLORATION,
+            themes = setOf(Theme.EXPLORATION, Theme.ANIMAL),
             emoji = "🐙",
             color = 0xFFE8DFFF,
             pages = listOf(
@@ -192,7 +192,7 @@ object Books {
             titleZh = "海龟爷爷的海洋地图",
             titleEn = "Grandpa Turtle's Ocean Map",
             ageGroup = AgeGroup.AGE_6_9,
-            theme = Theme.NATURE,
+            themes = setOf(Theme.NATURE, Theme.ANIMAL),
             emoji = "🐢",
             color = 0xFFDFFFEA,
             pages = listOf(
@@ -289,7 +289,7 @@ object Books {
             titleZh = "小猫的晚安歌",
             titleEn = "Kitty's Goodnight Song",
             ageGroup = AgeGroup.AGE_0_3,
-            theme = Theme.BEDTIME,
+            themes = setOf(Theme.BEDTIME, Theme.ANIMAL),
             emoji = "🐱",
             color = 0xFFFFE3EC,
             pages = listOf(
@@ -387,7 +387,7 @@ object Books {
             titleZh = "害羞的小乌龟",
             titleEn = "The Shy Little Turtle",
             ageGroup = AgeGroup.AGE_4_6,
-            theme = Theme.EMOTIONS,
+            themes = setOf(Theme.EMOTIONS, Theme.ANIMAL),
             emoji = "🐢",
             color = 0xFFDFFFEA,
             pages = listOf(
@@ -407,7 +407,7 @@ object Books {
             titleZh = "难过的小熊",
             titleEn = "Sad Little Bear",
             ageGroup = AgeGroup.AGE_4_6,
-            theme = Theme.EMOTIONS,
+            themes = setOf(Theme.EMOTIONS, Theme.ANIMAL),
             emoji = "🐻",
             color = 0xFFFFDCDC,
             pages = listOf(
@@ -587,7 +587,7 @@ object Books {
             titleZh = "小蜜蜂采蜜",
             titleEn = "Little Bee's Honey",
             ageGroup = AgeGroup.AGE_4_6,
-            theme = Theme.NATURE,
+            themes = setOf(Theme.NATURE, Theme.ANIMAL),
             emoji = "🐝",
             color = 0xFFFFF3D6,
             pages = listOf(
@@ -707,7 +707,7 @@ object Books {
             titleZh = "猫和狗做朋友",
             titleEn = "Cat and Dog Become Friends",
             ageGroup = AgeGroup.AGE_4_6,
-            theme = Theme.FRIENDSHIP,
+            themes = setOf(Theme.FRIENDSHIP, Theme.ANIMAL),
             emoji = "🐶",
             color = 0xFFFFE8D6,
             pages = listOf(
@@ -865,8 +865,7 @@ object Books {
 
     /**
      * 解析家长导入的绘本 JSON（DataStore 里存的字符串）。
-     * 格式：[{"id","titleZh","titleEn","age","theme","emoji","color","pages":[{"zh","en","emoji"}]}]
-     * 解析失败返回空列表，不崩溃。
+     * 兼容旧版单字段 "theme" 与新版多主题数组 "themes"，解析失败返回空列表，不崩溃。
      */
     fun parseImported(json: String): List<Book> {
         return try {
@@ -884,6 +883,19 @@ object Books {
                     )
                 }
                 if (pages.isEmpty()) return@mapNotNull null
+                val themes = buildSet {
+                    val themesArr = obj.optJSONArray("themes")
+                    if (themesArr != null) {
+                        for (k in 0 until themesArr.length()) {
+                            Theme.entries.firstOrNull { it.name == themesArr.optString(k) }?.let(::add)
+                        }
+                    }
+                    val single = obj.optString("theme")
+                    if (single.isNotBlank()) {
+                        Theme.entries.firstOrNull { it.name == single }?.let(::add)
+                    }
+                }.ifEmpty { setOf(Theme.FRIENDSHIP) }
+
                 Book(
                     id = obj.optString("id"),
                     titleZh = obj.optString("titleZh"),
@@ -891,9 +903,7 @@ object Books {
                     ageGroup = AgeGroup.entries.firstOrNull {
                         it.name == obj.optString("age")
                     } ?: AgeGroup.AGE_4_6,
-                    theme = Theme.entries.firstOrNull {
-                        it.name == obj.optString("theme")
-                    } ?: Theme.FRIENDSHIP,
+                    themes = themes,
                     emoji = obj.optString("emoji", "📖"),
                     color = obj.optLong("color", 0xFFFFE3EC),
                     pages = pages
@@ -904,7 +914,7 @@ object Books {
         }
     }
 
-    /** 把导入书列表序列化回 JSON，存进 DataStore。 */
+    /** 把导入书列表序列化回 JSON，存进 DataStore（同时保留 theme 与 themes 以便向下兼容）。 */
     fun toJson(books: List<Book>): String {
         val arr = org.json.JSONArray()
         books.forEach { book ->
@@ -914,6 +924,9 @@ object Books {
             obj.put("titleEn", book.titleEn)
             obj.put("age", book.ageGroup.name)
             obj.put("theme", book.theme.name)
+            val themesArr = org.json.JSONArray()
+            book.themes.forEach { themesArr.put(it.name) }
+            obj.put("themes", themesArr)
             obj.put("emoji", book.emoji)
             obj.put("color", book.color)
             val pagesArr = org.json.JSONArray()
@@ -929,15 +942,5 @@ object Books {
             arr.put(obj)
         }
         return arr.toString()
-    }
-
-    /** 按书名搜索（中文或英文均可）。 */
-    fun search(query: String): List<Book> {
-        val q = query.trim()
-        if (q.isEmpty()) return ALL_BOOKS
-        return ALL_BOOKS.filter {
-            it.titleZh.contains(q, ignoreCase = true) ||
-                it.titleEn.contains(q, ignoreCase = true)
-        }
     }
 }

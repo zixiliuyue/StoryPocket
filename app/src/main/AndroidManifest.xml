@@ -13,14 +13,18 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- 显式排除私有录音与导入绘本目录进入系统云备份，兑现“本地不上传”隐私承诺。 -->
     <application
         android:name=".StoryPocketApp"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.StoryPocket">
+        android:theme="@style/Theme.StoryPocket"
+        tools:targetApi="s">
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -1,26 +1,13 @@
-# StoryPocket — build a debug APK on tag, attach it to a GitHub Release.
-#
-# How it works:
-# - Push a tag like v1.1.0 (or run it manually from the Actions tab).
-# - The workflow builds the app and attaches
-#   app/build/outputs/apk/debug/app-debug.apk to the Release for that tag,
-#   so the APK can be downloaded from the Releases page.
-#
-# Why no ./gradlew here:
-# - This repo has gradle/wrapper/gradle-wrapper.properties (Gradle 8.7)
-#   but NO gradlew script (it was never generated — no Gradle/Java/SDK
-#   on the machine that created the project).
-# - Instead of generating a wrapper, the workflow installs Gradle 8.7
-#   directly with gradle/actions/setup-gradle (pinned, compatible with
-#   AGP 8.5.2 / Kotlin 2.0.20) and runs `gradle assembleDebug`.
-#   If a gradlew script is ever added to the repo, switch the build step
-#   to `./gradlew assembleDebug` and drop the setup-gradle step.
+# StoryPocket — 运行单元测试、Lint 检查并构建 Debug APK（打 tag 时自动发布 Release）。
 name: Build APK
 
 on:
   push:
+    branches:
+      - "main"
     tags:
       - "v*"
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -55,13 +42,16 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      - name: Run unit tests and lint
+        run: gradle testDebugUnitTest lintDebug --stacktrace
+
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
 
       - name: Upload APK as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: storypocket-v1.1.0-apk
+          name: storypocket-${{ github.ref_name }}-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
