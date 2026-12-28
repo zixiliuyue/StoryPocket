@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -54,6 +55,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -150,6 +152,7 @@ private fun ReaderContent(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
     val pagerState = rememberPagerState(
         initialPage = initialPage,
         pageCount = { book.pages.size }
@@ -161,46 +164,94 @@ private fun ReaderContent(
     val isFavorite = book.id in state.favorites
 
     var isSpeaking by remember { mutableStateOf(false) }
-    /** 朗读失败的原因：有值时在朗读按钮下方给家长明确提示，不静默无声。 */
+    /** 朗读失败的原因及引擎诊断信息：有值时明确展示，方便排查设备 TTS 引擎异常。 */
     var ttsError by remember { mutableStateOf<TtsError?>(null) }
+    var ttsErrorDetail by remember { mutableStateOf<String?>(null) }
     var autoTurn by remember { mutableStateOf(false) }
+    /** 自动翻页连读衔接标记：当前页读完后自动翻到下一页并继续朗读。 */
+    var autoSpeakNextPage by remember { mutableStateOf(false) }
     var bookmarkMsg by remember { mutableStateOf<String?>(null) }
     var tappedHotspot by remember { mutableStateOf<String?>(null) }
     var justEarnedStar by remember { mutableStateOf(false) }
     var limitReached by remember { mutableStateOf(false) }
     var extraMinutes by remember { mutableIntStateOf(0) }
 
-    // 只在 settledPage 真正变化后保存进度与奖励星星，避免拖动中途写入无效中间页
+    val latestAutoTurn by rememberUpdatedState(autoTurn)
+    val latestLimitReached by rememberUpdatedState(limitReached)
+    val latestIsEnglish by rememberUpdatedState(isEnglish)
+    val latestVoice by rememberUpdatedState(voice)
+
+    // 正在朗读或自动翻页期间保持屏幕常亮，避免息屏触发系统后台省电中断跨进程 TTS 合成
+    DisposableEffect(view, isSpeaking, autoTurn) {
+        view.keepScreenOn = isSpeaking || autoTurn
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
+
+    // 只在 settledPage 真正变化后保存进度、奖励星星，并在自动连读衔接时自动续读下一页
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { settled ->
+                val shouldContinueSpeak = autoSpeakNextPage && latestAutoTurn && !latestLimitReached
+                autoSpeakNextPage = false
                 tts.stop()
                 isSpeaking = false
                 ttsError = null
+                ttsErrorDetail = null
                 store.saveProgress(book.id, settled)
                 if (settled == book.pages.size - 1) {
                     if (store.awardStar(book.id)) justEarnedStar = true
                 }
+                if (shouldContinueSpeak) {
+                    val page = book.pages[settled]
+                    val lang = if (latestIsEnglish) ReadLanguage.ENGLISH else ReadLanguage.CHINESE
+                    val text = if (latestIsEnglish) page.textEn else page.textZh
+                    isSpeaking = tts.speak(text, lang, latestVoice)
+                }
             }
     }
 
-    // 在 DisposableEffect 中统一注册并清理单例 StoryTts 的回调，避免内存泄露或重覆注册
+    // 在 DisposableEffect 中统一注册并清理单例 StoryTts 的回调，避免内存泄露或重复注册
     DisposableEffect(tts) {
-        tts.setOnDoneListener { utteranceId ->
-            if (utteranceId == StoryTts.UTTERANCE_PAGE) {
+        tts.setOnDoneListener { isPage ->
+            if (isPage) {
                 isSpeaking = false
+                if (latestAutoTurn && !latestLimitReached && pagerState.currentPage < book.pages.size - 1) {
+                    autoSpeakNextPage = true
+                }
             }
         }
-        tts.setOnErrorListener { error ->
+        tts.setOnInterruptedListener {
             isSpeaking = false
+            autoSpeakNextPage = false
+        }
+        tts.setOnErrorListener { error, detail ->
+            isSpeaking = false
+            autoSpeakNextPage = false
             ttsError = error
+            ttsErrorDetail = detail
         }
         onDispose {
             tts.setOnDoneListener(null)
+            tts.setOnInterruptedListener(null)
             tts.setOnErrorListener(null)
             tts.stop()
             isSpeaking = false
+            autoSpeakNextPage = false
+        }
+    }
+
+    // 当前页读完且开启自动翻页时，稍作停顿后翻向下一页并由 settledPage 接续朗读
+    LaunchedEffect(autoSpeakNextPage) {
+        if (autoSpeakNextPage) {
+            delay(700)
+            if (autoSpeakNextPage && latestAutoTurn && !latestLimitReached && pagerState.currentPage < book.pages.size - 1) {
+                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+            } else {
+                autoSpeakNextPage = false
+            }
         }
     }
 
@@ -233,6 +284,7 @@ private fun ReaderContent(
             state.todayMinutes >= state.dailyLimitMin + extraMinutes &&
             !limitReached
         ) {
+            autoSpeakNextPage = false
             tts.stop()
             isSpeaking = false
             autoTurn = false
@@ -240,11 +292,11 @@ private fun ReaderContent(
         }
     }
 
-    // 自动翻页：默认关闭；打开后每 8 秒翻一页，朗读时暂停，读完最后一页自动停。
-    LaunchedEffect(autoTurn, pagerState.currentPage, isSpeaking) {
-        if (autoTurn && !isSpeaking && pagerState.currentPage < book.pages.size - 1) {
+    // 静默自动翻页：未在朗读且非连读衔接态时，每 8 秒翻一页，读完最后一页自动停
+    LaunchedEffect(autoTurn, pagerState.currentPage, isSpeaking, autoSpeakNextPage, limitReached) {
+        if (autoTurn && !isSpeaking && !autoSpeakNextPage && !limitReached && pagerState.currentPage < book.pages.size - 1) {
             delay(8000)
-            if (autoTurn && !isSpeaking) {
+            if (autoTurn && !isSpeaking && !autoSpeakNextPage && !limitReached) {
                 pagerState.animateScrollToPage(pagerState.currentPage + 1)
             }
         }
@@ -313,7 +365,7 @@ private fun ReaderContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedButton(
-                onClick = { tts.stop(); onBack() },
+                onClick = { autoSpeakNextPage = false; tts.stop(); onBack() },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(if (isEnglish) "‹ Back" else "‹ 返回")
@@ -452,8 +504,10 @@ private fun ReaderContent(
                         OutlinedButton(
                             onClick = {
                                 tappedHotspot = hotspot.emoji
+                                autoSpeakNextPage = false
                                 isSpeaking = false
                                 ttsError = null
+                                ttsErrorDetail = null
                                 val primaryText = if (isEnglish) hotspot.labelEn else hotspot.labelZh
                                 val secondaryText = if (isEnglish) hotspot.labelZh else hotspot.labelEn
                                 val primaryLang = if (isEnglish) ReadLanguage.ENGLISH else ReadLanguage.CHINESE
@@ -490,7 +544,7 @@ private fun ReaderContent(
         )
         Spacer(Modifier.height(8.dp))
 
-        // ---- 朗读 + 语言切换 + 自动翻页（使用 FlowRow 避免窄屏折字挤压） ----
+        // ---- 朗读 + 语言切换 + 自动翻页（支持连读下一页） ----
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -498,7 +552,8 @@ private fun ReaderContent(
         ) {
             Button(
                 onClick = {
-                    if (isSpeaking) {
+                    if (isSpeaking || autoSpeakNextPage) {
+                        autoSpeakNextPage = false
                         tts.stop()
                         isSpeaking = false
                     } else {
@@ -506,6 +561,7 @@ private fun ReaderContent(
                         val lang = if (isEnglish) ReadLanguage.ENGLISH else ReadLanguage.CHINESE
                         val text = if (isEnglish) page.textEn else page.textZh
                         ttsError = null
+                        ttsErrorDetail = null
                         isSpeaking = tts.speak(text, lang, voice)
                     }
                 },
@@ -513,7 +569,7 @@ private fun ReaderContent(
             ) {
                 val voiceLabel = if (isEnglish) voice.labelEn else voice.labelZh
                 Text(
-                    if (isSpeaking) {
+                    if (isSpeaking || autoSpeakNextPage) {
                         if (isEnglish) "⏸ Pause" else "⏸ 停一停"
                     } else {
                         if (isEnglish) "▶ Listen · $voiceLabel" else "▶ 听故事 · $voiceLabel"
@@ -523,12 +579,14 @@ private fun ReaderContent(
             OutlinedButton(
                 onClick = {
                     scope.launch {
+                        autoSpeakNextPage = false
                         store.setReadLanguage(
                             if (isEnglish) ReadLanguage.CHINESE.code else ReadLanguage.ENGLISH.code
                         )
                         tts.stop()
                         isSpeaking = false
                         ttsError = null
+                        ttsErrorDetail = null
                     }
                 },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -537,13 +595,16 @@ private fun ReaderContent(
             }
             FilterChip(
                 selected = autoTurn,
-                onClick = { autoTurn = !autoTurn },
+                onClick = {
+                    autoTurn = !autoTurn
+                    if (!autoTurn) autoSpeakNextPage = false
+                },
                 label = {
                     Text(
                         if (isEnglish) {
                             if (autoTurn) "⏯ Auto On" else "⏯ Auto"
                         } else {
-                            if (autoTurn) "⏯ 自动翻页开" else "⏯ 自动翻页"
+                            if (autoTurn) "⏯ 自动连读开" else "⏯ 自动翻页"
                         }
                     )
                 }
@@ -556,22 +617,30 @@ private fun ReaderContent(
                 text = when (ttsError) {
                     TtsError.CHINESE_DATA_MISSING ->
                         if (isEnglish) "⚠️ Chinese TTS voice data is missing on this device."
-                        else "⚠️ 这台设备没有中文语音数据，读不了中文。请在系统设置里搜索“文字转语音”，安装中文语音后再试。"
+                        else "⚠️ 这台设备没有中文语音数据，读不了中文。请在系统设置里搜索“文字转语音”，安装离线中文语音后再试。"
                     TtsError.ENGLISH_DATA_MISSING ->
-                        if (isEnglish) "⚠️ English TTS voice data is missing on this device. Install it in system TTS settings."
-                        else "⚠️ 这台设备没有英文语音数据，读不了英文。请在系统设置里搜索“文字转语音”，安装英文语音后再试。"
+                        if (isEnglish) "⚠️ English TTS voice data is missing on this device. Install offline English voice in system TTS settings."
+                        else "⚠️ 这台设备没有英文语音数据，读不了英文。请在系统设置里搜索“文字转语音”，安装离线英文语音后再试。"
                     TtsError.ENGINE_INIT_FAILED ->
                         if (isEnglish) "⚠️ Text-to-speech service failed to start."
                         else "⚠️ 系统朗读服务启动失败，请检查系统语音设置后，重新打开这本书再试。"
                     TtsError.SPEAK_FAILED ->
-                        if (isEnglish) "⚠️ Speech failed. Please try another page or check TTS settings."
-                        else "⚠️ 朗读失败了，换一页再试试；如果一直不行，请检查系统语音设置。"
+                        if (isEnglish) "⚠️ Speech failed. Please switch to an offline voice in system TTS settings."
+                        else "⚠️ 朗读被系统语音引擎中断了。建议在系统“文字转语音”设置里切换为离线语音包。"
                     null -> ""
                 },
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
+            if (!ttsErrorDetail.isNullOrBlank()) {
+                Text(
+                    text = ttsErrorDetail.orEmpty(),
+                    fontSize = 11.sp,
+                    color = secondaryTextColor,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+            }
             Spacer(Modifier.height(6.dp))
         }
 
@@ -604,12 +673,18 @@ private fun ReaderContent(
             Spacer(Modifier.weight(1f))
             OutlinedButton(
                 enabled = currentPage > 0,
-                onClick = { scope.launch { pagerState.animateScrollToPage(currentPage - 1) } },
+                onClick = {
+                    autoSpeakNextPage = false
+                    scope.launch { pagerState.animateScrollToPage(currentPage - 1) }
+                },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
             ) { Text(if (isEnglish) "‹ Prev" else "‹ 上一页") }
             OutlinedButton(
                 enabled = currentPage < book.pages.size - 1,
-                onClick = { scope.launch { pagerState.animateScrollToPage(currentPage + 1) } },
+                onClick = {
+                    autoSpeakNextPage = false
+                    scope.launch { pagerState.animateScrollToPage(currentPage + 1) }
+                },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
             ) { Text(if (isEnglish) "Next ›" else "下一页 ›") }
         }
