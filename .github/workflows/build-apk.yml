@@ -40,7 +40,15 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK (API 34)
-        uses: android-actions/setup-android@v3
+        # NOTE: android-actions/setup-android@v3 fails on ubuntu-latest:
+        # it tries to install the removed 'tools' package and sdkmanager
+        # exits 1 ("Failed to find package 'tools'"). The runner already
+        # ships an Android SDK, so install the needed components directly
+        # with the bundled cmdline-tools instead.
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v3
