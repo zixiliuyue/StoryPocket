@@ -101,22 +101,28 @@ private fun StoryPocketNav(store: AppStore, tts: com.storypocket.app.tts.StoryTt
             composable(Tab.My.route) {
                 MyScreen(
                     store = store,
-                    onOpenBook = { id -> navController.navigate("reader/$id") }
+                    onOpenBook = { id -> navController.navigate("reader/$id") },
+                    onOpenBookAt = { id, page -> navController.navigate("reader/$id?page=$page") }
                 )
             }
             composable(Tab.Parent.route) {
                 ParentScreen(store = store, tts = tts)
             }
             composable(
-                route = "reader/{bookId}",
-                arguments = listOf(navArgument("bookId") { type = NavType.StringType })
+                route = "reader/{bookId}?page={page}",
+                arguments = listOf(
+                    navArgument("bookId") { type = NavType.StringType },
+                    navArgument("page") { type = NavType.IntType; defaultValue = -1 }
+                )
             ) { entry ->
                 val bookId = entry.arguments?.getString("bookId") ?: return@composable
+                val startPage = entry.arguments?.getInt("page") ?: -1
                 ReaderScreen(
                     bookId = bookId,
                     store = store,
                     tts = tts,
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.popBackStack() },
+                    startPage = startPage
                 )
             }
         }

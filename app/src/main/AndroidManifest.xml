@@ -3,7 +3,15 @@
   StoryPocket / 故事口袋 — 完全离线。
   故意不申请 INTERNET 权限：无账号、无广告、无需联网。
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 只在家长点“开始录音”时才动态申请，平时不使用。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Android 12 及以下：系统照片选择器可能需要存储权限；Android 13+ 不需要。 -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <application
         android:name=".StoryPocketApp"

@@ -41,8 +41,9 @@ import com.storypocket.app.data.AppStore
 import com.storypocket.app.data.Book
 import com.storypocket.app.data.Books
 import com.storypocket.app.data.Theme
+import java.time.LocalDate
 
-/** 书架：年龄筛选、主题筛选、按书名搜索、“接着读”。 */
+/** 书架：年龄筛选、主题筛选、按书名搜索、“接着读”、“今日一本”。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookshelfScreen(
@@ -56,12 +57,17 @@ fun BookshelfScreen(
     val lastBookId by store.lastBookId.collectAsState(initial = null)
     val lastPage by store.lastPage.collectAsState(initial = 0)
     val progress by store.progress.collectAsState(initial = emptyMap())
+    val importedJson by store.importedJson.collectAsState(initial = "[]")
+    val importedBooks = remember(importedJson) { Books.parseImported(importedJson) }
 
-    val filtered = Books.search(query).filter { book ->
+    val filtered = Books.search(query, importedBooks).filter { book ->
         (ageFilter == null || book.ageGroup == ageFilter) &&
             (themeFilter == null || book.theme == themeFilter)
     }
-    val lastBook = lastBookId?.let { Books.byId(it) }
+    val lastBook = lastBookId?.let { Books.byId(it, importedBooks) }
+    // 今日一本：按日期固定，每天换一本，不用家长挑。
+    val today = LocalDate.now()
+    val dailyPick = Books.ALL_BOOKS[today.dayOfYear % Books.ALL_BOOKS.size]
 
     Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
         Text(
@@ -80,6 +86,19 @@ fun BookshelfScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        Spacer(Modifier.height(8.dp))
+
+        // 今日一本
+        Card(
+            modifier = Modifier.fillMaxWidth().clickable { onOpenBook(dailyPick.id) },
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D6))
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text("📅 今日一本 · ${today.monthValue}月${today.dayOfMonth}日", fontWeight = FontWeight.Bold)
+                Text("${dailyPick.emoji} ${dailyPick.titleZh} · ${dailyPick.titleEn}")
+                Text("${dailyPick.ageGroup.labelZh} · ${dailyPick.theme.labelZh} · ${dailyPick.pages.size} 页", fontSize = 12.sp, color = Color.Gray)
+            }
+        }
         Spacer(Modifier.height(8.dp))
 
         // 接着读
@@ -131,7 +150,11 @@ fun BookshelfScreen(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text("共 ${filtered.size} 本绘本 · 全部离线", fontSize = 13.sp)
+        Text(
+            "共 ${filtered.size} 本绘本 · 全部离线" +
+                if (importedBooks.isNotEmpty()) " · 其中「我的绘本」${importedBooks.size} 本" else "",
+            fontSize = 13.sp
+        )
 
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
