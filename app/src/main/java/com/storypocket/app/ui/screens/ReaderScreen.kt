@@ -397,6 +397,7 @@ fun ReaderScreen(
                         "⚠️ 系统朗读服务启动失败，请检查系统语音设置后，重新打开这本书再试。"
                     TtsError.SPEAK_FAILED ->
                         "⚠️ 朗读失败了，换一页再试试；如果一直不行，请检查系统语音设置。"
+                    null -> ""
                 },
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.error,
