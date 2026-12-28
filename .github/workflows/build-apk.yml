@@ -1,0 +1,66 @@
+# StoryPocket — build a debug APK on tag, attach it to a GitHub Release.
+#
+# How it works:
+# - Push a tag like v1.1.0 (or run it manually from the Actions tab).
+# - The workflow builds the app and attaches
+#   app/build/outputs/apk/debug/app-debug.apk to the Release for that tag,
+#   so the APK can be downloaded from the Releases page.
+#
+# Why no ./gradlew here:
+# - This repo has gradle/wrapper/gradle-wrapper.properties (Gradle 8.7)
+#   but NO gradlew script (it was never generated — no Gradle/Java/SDK
+#   on the machine that created the project).
+# - Instead of generating a wrapper, the workflow installs Gradle 8.7
+#   directly with gradle/actions/setup-gradle (pinned, compatible with
+#   AGP 8.5.2 / Kotlin 2.0.20) and runs `gradle assembleDebug`.
+#   If a gradlew script is ever added to the repo, switch the build step
+#   to `./gradlew assembleDebug` and drop the setup-gradle step.
+name: Build APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 34)
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
+
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: storypocket-v1.1.0-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Create GitHub Release with APK
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: StoryPocket ${{ github.ref_name }}
+          files: app/build/outputs/apk/debug/app-debug.apk
+          generate_release_notes: true

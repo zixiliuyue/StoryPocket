@@ -12,6 +12,8 @@
 
 ## 构建 / 打 APK
 
+**想直接下载 APK（不用自己编）：** 给 main 分支打一个 tag，例如 `v1.1.0`，GitHub Actions（`.github/workflows/build-apk.yml`）会自动编出 Debug APK，并把它挂到对应版本的 Release 里，从 https://github.com/zixiliuyue/StoryPocket/releases 下载。也可以在仓库 Actions 页手动点 Run workflow 触发，APK 会作为 artifact（storypocket-v1.1.0-apk）出现。
+
 推荐用 Android Studio 打开后点 Run / Build → Build Bundle(s) / APK(s)。
 
 **注意：本仓库目前没有 `gradlew` 脚本**（生成它需要本机装有 Gradle，而生成代码的机器上没有 Gradle / Java / Android SDK）。在 Android Studio 里打开后，点 Tools → 也可以用 Android Studio 自带的 Gradle；或者在本机装好 Gradle 后运行一次 `gradle wrapper` 生成 `gradlew`，再用：
