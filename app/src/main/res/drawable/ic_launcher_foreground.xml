@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 简化版应用图标：粉色圆角书 + 口袋。正式发布前可替换为设计稿。 -->
+    <path
+        android:fillColor="#FF8FA3"
+        android:pathData="M24,20h60a8,8 0,0 1,8 8v56a8,8 0,0 1,-8 8H24a8,8 0,0 1,-8 -8V28a8,8 0,0 1,8 -8z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,34h48v44H30z" />
+    <path
+        android:fillColor="#FF8FA3"
+        android:pathData="M38,44h32v4H38zM38,54h32v4H38zM38,64h20v4H38z" />
+</vector>
