@@ -1,14 +1,18 @@
 package com.storypocket.app
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -19,6 +23,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.storypocket.app.data.AppStore
+import com.storypocket.app.tts.StoryTts
 import com.storypocket.app.ui.screens.BookshelfScreen
 import com.storypocket.app.ui.screens.MyScreen
 import com.storypocket.app.ui.screens.ParentScreen
@@ -27,17 +32,31 @@ import com.storypocket.app.ui.theme.StoryPocketTheme
 
 /**
  * 入口：底部导航 书架 / 我的 / 家长中心；阅读器为全屏子页面。
- * 夜间模式与睡前模式共用深色主题。
+ * 夜间模式与睡前模式共用深色主题，并联动系统状态栏与导航栏图标亮暗。
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val store = AppStore(applicationContext)
-        val tts = (application as StoryPocketApp).storyTts
+        enableEdgeToEdge()
+        val app = application as StoryPocketApp
+        val store = app.store
+        val tts = app.storyTts
         setContent {
-            val nightMode by store.nightMode.collectAsState(initial = false)
-            val bedtimeMode by store.bedtimeMode.collectAsState(initial = false)
-            StoryPocketTheme(darkTheme = nightMode || bedtimeMode) {
+            val snapshot by store.snapshot.collectAsState(initial = null)
+            // 等首帧配置就绪再渲染主树，避免深色主题冷启动闪白屏
+            val state = snapshot ?: return@setContent
+            val darkTheme = state.nightMode || state.bedtimeMode
+
+            LaunchedEffect(darkTheme) {
+                val barStyle = if (darkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+
+            StoryPocketTheme(darkTheme = darkTheme) {
                 StoryPocketNav(store, tts)
             }
         }
@@ -56,12 +75,12 @@ private sealed class Tab(val route: String, val label: String, val icon: String)
 }
 
 @Composable
-private fun StoryPocketNav(store: AppStore, tts: com.storypocket.app.tts.StoryTts) {
+private fun StoryPocketNav(store: AppStore, tts: StoryTts) {
     val navController = rememberNavController()
     val tabs = listOf(Tab.Shelf, Tab.My, Tab.Parent)
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
-    val showBottomBar = currentRoute in tabs.map { it.route }
+    val showBottomBar = tabs.any { it.route == currentRoute }
 
     Scaffold(
         bottomBar = {

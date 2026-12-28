@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- 家长录音和本地导入绘本仅存手机私有目录，禁止随系统备份上传云端 -->
+    <exclude domain="file" path="recordings" />
+    <exclude domain="file" path="my_books" />
+</full-backup-content>
